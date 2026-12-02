@@ -1,8 +1,8 @@
 # DMI Vandstand
 
-Version 3.1 · [bilmpz.github.io/DMI-Vandstand](https://bilmpz.github.io/DMI-Vandstand/)
+Version 3.2 · [bilmpz.github.io/DMI-Vandstand](https://bilmpz.github.io/DMI-Vandstand/)
 
-Skriv et postnummer, og se vandstanden ved de fem nærmeste målesteder og havne. Siden viser seneste måling, historik og DMI's prognose for de næste fem døgn, og alt kan hentes som en fil til Excel.
+Skriv et postnummer, og se vandstanden ved de fem nærmeste målesteder og havne. Siden viser seneste måling, historik og DMI's prognose for de næste fem døgn, og alt kan hentes som en Excel-fil med tallene og en graf på samme ark.
 
 ## Kilder
 
