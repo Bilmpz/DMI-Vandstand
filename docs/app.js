@@ -1,4 +1,4 @@
-/* DMI Vandstand v3.2. Ingen byggeværktøjer og ingen frameworks. */
+/* DMI Vandstand v3.3. Ingen byggeværktøjer og ingen frameworks. */
 (function (root) {
   "use strict";
 
@@ -1645,13 +1645,14 @@
   // Rækkerne til Excel-filen som CSV-tekst: semikolon, decimalkomma og CRLF (pakkes til .xlsx længere nede)
   // ====================================================================
 
-  // Overskrift: Tid UTC; Tid dansk; for hver serie værdi, type og qcStatus; prognose
+  // Overskrift: Tid UTC; Tid dansk; én kolonne pr. serie; prognose.
+  // Serier, der er beregnet og ikke målt (tidevand, model), får "Beregnet:" foran navnet.
   // names: valgfrie navne pr. serie (fx stedets navn for en nabomåling). forecastTitle: prognosekolonnens navn.
   function headerCols(list, forecastTitle, names) {
     const cols = ["Tid UTC", "Tid dansk"];
     (Array.isArray(list) ? list : [list]).forEach((s, k) => {
       const name = (names && names[k]) || seriesName(s);
-      cols.push(`${name} (${s.datum})`, `${name} type`, `${name} qcStatus`);
+      cols.push(`${isMeasured(s) ? "" : "Beregnet: "}${name} (${s.datum})`);
     });
     cols.push(forecastTitle || "Prognose cm (middelvandstand)");
     return cols;
@@ -1678,9 +1679,9 @@
   }
 
   // Rækkerne som tekst, samlet i blokke pr. dansk kalenderår: [{ year, rows, text }].
-  // Én række pr. tidspunkt. For hver serie tre kolonner: værdi, type og qcStatus.
-  // Prognosen står i sin egen kolonne på hele timer. Efter seneste måling kommer kun rækker med type "prognose".
-  function csvBlocks(list, forecast, qcNames) {
+  // Én række pr. tidspunkt, hvor mindst én serie har en værdi, og én kolonne pr. serie.
+  // Prognosen står i sin egen kolonne til sidst, på hele timer.
+  function csvBlocks(list, forecast) {
     const sets = Array.isArray(list) ? list : [list];
     const K = sets.length;
     const idx = new Array(K).fill(0);
@@ -1701,10 +1702,8 @@
       }
       lines.push(stamp(ms) + ";" + stamp(local) + ";" + rest);
     };
-    // Rækker kun med prognose: "prognose" står i den første series type-kolonne
-    const emptyRest = ";;;".repeat(Math.max(0, K - 1));
-    // Uden serier (en havn uden valgt nabomåling) har filen kun prognosekolonnen.
-    const forecastOnly = (p) => add(p.t, (K ? ";prognose;" + emptyRest + ";" : "") + csvNum(p.v));
+    // Rækker kun med prognose: seriernes kolonner er tomme
+    const forecastOnly = (p) => add(p.t, ";".repeat(K) + csvNum(p.v));
 
     const points = forecast || [];
     let j = 0;
@@ -1724,17 +1723,15 @@
       for (let k = 0; k < K; k++) {
         const d = sets[k];
         const i = idx[k];
-        if (k) rest += ";";
         if (i < d.n && d.t[i] === t) {
-          rest += csvNum(d.v[i]) + ";" + TYPE_NAMES[d.type[i]] + ";" + (qcNames[d.q[i]] || "");
+          rest += csvNum(d.v[i]);
           idx[k]++;
-        } else {
-          rest += ";;";
         }
+        rest += ";";
       }
       let forecastText = "";
       if (j < points.length && points[j].t === t) forecastText = csvNum(points[j++].v);
-      add(t, K ? rest + ";" + forecastText : forecastText);
+      add(t, rest + forecastText);
     }
     close();
     return blocks;
@@ -1778,20 +1775,20 @@
     );
   }
 
-  // vandstand_{sted}_{antal}-serier_{15min|raa}_{fra}_{til}.csv, med _del1, _del2 ... når filen er delt
-  function csvFileName(place, fra, til, count, raw, partNo, partCount, ext) {
+  // vandstand_{sted}_{antal}-serier_{fra}_{til}.csv, med _del1, _del2 ... når filen er delt
+  function csvFileName(place, fra, til, count, partNo, partCount, ext) {
     const series = `${count}-${count === 1 ? "serie" : "serier"}`;
-    const base = `vandstand_${slug(place.name)}_${series}_${raw ? "raa" : "15min"}_${isoDate(fra)}_${isoDate(til)}`;
+    const base = `vandstand_${slug(place.name)}_${series}_${isoDate(fra)}_${isoDate(til)}`;
     return base + (partCount > 1 ? `_del${partNo}` : "") + "." + (ext || "csv");
   }
-  function excelFileName(place, fra, til, count, raw, partNo, partCount) {
-    return csvFileName(place, fra, til, count, raw, partNo, partCount, "xlsx");
+  function excelFileName(place, fra, til, count, partNo, partCount) {
+    return csvFileName(place, fra, til, count, partNo, partCount, "xlsx");
   }
 
   // ====================================================================
   // Excel-fil (.xlsx). En CSV kan ikke bære kolonnebredder, så Excel viste tiderne som ########.
   // Her er tiderne rigtige dato-celler i brede kolonner, og overskriften er låst fast.
-  // Rækkerne kommer fra csvBlocks, så indholdet er det samme som før. Øverst på arket står en graf over tallene.
+  // Rækkerne kommer fra csvBlocks: tiderne og de rå værdier, én kolonne pr. serie. Øverst på arket står en graf over tallene.
   // ====================================================================
 
   const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -1863,7 +1860,7 @@
   }
 
   // Én bloks rækker (teksten fra csvBlocks) som regneark-XML, i stykker på XLSX_CHUNK_ROWS rækker.
-  // De to første felter er tider, tal bliver tal, og resten er tekst fra den fælles tekstliste.
+  // De to første felter er tider, og resten er tal. Andet end tal bliver tekst fra den fælles tekstliste.
   // meta husker til grafen: første række med dansk tid som rigtig dato, og sidste række med tal i hver kolonne.
   function* xlsxRows(text, firstRow, letters, strings, meta) {
     let xml = "";
@@ -2081,9 +2078,10 @@
   const CHART_MAX_TICKS = 12;
   // Fast farverække pr. serie, afprøvet for farveblindhed og kontrast mod hvid. Den første er sidens blå.
   const CHART_COLORS = ["0B6FA4", "D2601A", "009E86", "B07C00", "6A4CE2", "008A17"];
-  // Efter seks serier begynder farverne forfra med en anden streg.
-  const CHART_DASHES = ["solid", "sysDash", "sysDot", "dashDot"];
-  const CHART_FORECAST = "B5306F"; // prognosen: sidens prognosefarve, stiplet
+  // Målt er altid fuldt optrukket. Efter seks serier begynder farverne forfra med en anden stregtykkelse.
+  const CHART_WIDTHS = [1.5, 0.75, 2.25];
+  const CHART_COMPUTED = "sysDash"; // beregnede serier (tidevand, model): kort stiplet
+  const CHART_FORECAST = "B5306F"; // prognosen: sidens prognosefarve, langt stiplet
   const CHART_INK = "0F2D40";
   const CHART_MUTED = "55687A";
   const CHART_GRID = "DCE3E8";
@@ -2156,14 +2154,14 @@
       `<c:ser><c:idx val="${index}"/><c:order val="${index}"/>` +
       `<c:tx><c:strRef><c:f>Vandstand!$${s.letter}$${headRow}</c:f>` +
       `<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${xmlEsc(s.name)}</c:v></c:pt></c:strCache></c:strRef></c:tx>` +
-      `<c:spPr>${chartLine(s.color, 1.5, s.dash)}</c:spPr><c:marker><c:symbol val="none"/></c:marker>` +
+      `<c:spPr>${chartLine(s.color, s.width, s.dash)}</c:spPr><c:marker><c:symbol val="none"/></c:marker>` +
       `<c:xVal><c:numRef><c:f>${range("B")}</c:f></c:numRef></c:xVal>` +
       `<c:yVal><c:numRef><c:f>${range(s.letter)}</c:f></c:numRef></c:yVal>` +
       '<c:smooth val="0"/></c:ser>'
     );
   }
 
-  // Én graf. series: [{ letter, name, color, dash }], unit: y-aksens enhed, axis: fra chartTimeAxis.
+  // Én graf. series: [{ letter, name, color, width, dash }], unit: y-aksens enhed, axis: fra chartTimeAxis.
   // Tomme celler springes over, så prognosen (kun hele timer) og serier med forskellige tider bliver hele linjer.
   function chartXml(title, unit, series, headRow, firstRow, lastRow, axis) {
     const grid = `<c:majorGridlines><c:spPr>${chartLine(CHART_GRID, 0.75)}</c:spPr></c:majorGridlines>`;
@@ -2199,7 +2197,8 @@
 
   // Graferne til én fil: vandstand i cm og, hvis der er temperaturserier med, vandtemperatur i °C ved siden af.
   // Hver enhed får sin egen graf, så der aldrig er to forskellige y-akser i samme graf.
-  // info: { place, units } med stedets navn og enheden pr. serie. Prognosen er altid i cm.
+  // info: { place, units, computed } med stedets navn og, pr. serie, enheden og om serien er beregnet.
+  // Målte serier er fuldt optrukne. Beregnede serier og prognosen er stiplede. Prognosen er altid i cm.
   function xlsxCharts(cols, letters, part, info, meta, firstRow) {
     const lastRow = firstRow + part.rows - 1;
     // Tider før 01.03.1900 står som tekst og kan ikke tegnes.
@@ -2210,18 +2209,22 @@
     const axis = chartTimeAxis(serial(from), serial(lastRow));
 
     const units = info.units || [];
+    const computed = info.computed || [];
     const byUnit = new Map();
-    const add = (c, unit, color, dash, forecast) => {
+    const add = (c, unit, line, forecast) => {
       if (!(meta.last[c] >= from)) return; // ingen tal i de viste rækker
       if (!byUnit.has(unit)) byUnit.set(unit, []);
-      byUnit.get(unit).push({ letter: letters[c], name: cols[c], color, dash, forecast });
+      byUnit.get(unit).push(Object.assign({ letter: letters[c], name: cols[c], forecast }, line));
     };
-    const count = (cols.length - 3) / 3;
+    const count = cols.length - 3;
     for (let k = 0; k < count; k++) {
-      const dash = CHART_DASHES[Math.floor(k / CHART_COLORS.length) % CHART_DASHES.length];
-      add(2 + 3 * k, units[k] || "cm", CHART_COLORS[k % CHART_COLORS.length], dash);
+      add(2 + k, units[k] || "cm", {
+        color: CHART_COLORS[k % CHART_COLORS.length],
+        width: CHART_WIDTHS[Math.floor(k / CHART_COLORS.length) % CHART_WIDTHS.length],
+        dash: computed[k] ? CHART_COMPUTED : "solid",
+      });
     }
-    add(cols.length - 1, "cm", CHART_FORECAST, "dash", true);
+    add(cols.length - 1, "cm", { color: CHART_FORECAST, width: 1.5, dash: "dash" }, true);
 
     const where = info.place ? ` ved ${info.place}` : "";
     const note = capped ? `, de nyeste ${fmtCount(CHART_MAX_ROWS)} rækker` : "";
@@ -2272,7 +2275,7 @@
     "</Relationships>";
 
   // Én Excel-fil for én del (se csvParts). cols er overskrifterne fra headerCols.
-  // info: { place, units } til grafen (se xlsxCharts). En fil, der slutter før 01.03.1900, får ingen graf.
+  // info: { place, units, computed } til grafen (se xlsxCharts). En fil, der slutter før 01.03.1900, får ingen graf.
   async function xlsxBlob(cols, part, info) {
     const strings = new Map();
     const letters = cols.map((_, c) => colLetters(c));
@@ -2785,7 +2788,6 @@
     for (const id of ["periodForm", "shortcuts", "stSource"]) $(id).hidden = false;
     $("seriesBlock").hidden = harbour;
     $("nearBlock").hidden = !harbour;
-    $("resField").hidden = harbour;
     $("nowBlock").hidden = !place.active;
     $("nowTitle").textContent = harbour ? "Beregnet nu" : "Seneste måling";
     if (harbour) renderNearTable();
@@ -3953,14 +3955,13 @@
   async function downloadExcel(view, job) {
     const { place, period } = view;
     // En havn: prognosen og den nabomåling, der er lagt på grafen. Ellers serierne med flueben.
-    const list = view.harbour ? (view.series ? [view.series] : []) : selectedSeries();
-    if (!list.length && !view.harbour) {
+    const chosen = view.harbour ? (view.series ? [view.series] : []) : selectedSeries();
+    if (!chosen.length && !view.harbour) {
       setStatus('Vælg mindst én serie med "Med i Excel" i tabellen Måleserier.');
       return;
     }
-    const raw = $("oplosning").value === "raa";
-    const now = view.fetchedAt;
-    const gapEnd = Math.min(period.end, now - GAP_GRACE);
+    // Filen har de rå værdier på de tidspunkter, kilden har dem. Målte serier står først, beregnede bagefter.
+    const list = chosen.filter(isMeasured).concat(chosen.filter((s) => !isMeasured(s)));
 
     $("progressFill").style.width = "0%";
     $("progress").hidden = false;
@@ -3971,13 +3972,13 @@
       const label = `${seriesName(s)} (${k + 1} af ${list.length})`;
       let obs;
       // Den viste serie er hentet. Rå minutværdier fra SMHI skal dog hentes særskilt.
-      if (s === view.series && !(raw && s.source === SRC_SMHI)) {
+      if (s === view.series && s.source !== SRC_SMHI) {
         obs = view.raw;
         if (view.failed.length) missing.push(`${sourceName(s)}, ${seriesName(s)}: ${failedRanges(view.failed).join(", ")}`);
       } else {
         let result;
         try {
-          result = await loadSeries(s, period, job.signal, label, raw);
+          result = await loadSeries(s, period, job.signal, label, true);
         } catch (err) {
           if (job.signal.aborted) throw err;
           result = { series: EMPTY_SERIES, failed: [{ start: period.start, end: period.end }] };
@@ -3986,13 +3987,13 @@
         obs = result.series;
         if (result.failed.length) missing.push(`${sourceName(s)}, ${seriesName(s)}: ${failedRanges(result.failed).join(", ")}`);
       }
-      sets.push(seriesDataset(s, obs, period, gapEnd, raw));
+      sets.push(seriesDataset(s, obs, period, 0, true));
     }
     $("progress").hidden = true;
 
     const forecast = view.forecastState === "ok" ? view.forecast : [];
     if (!sets.some((d) => d.n) && !forecast.length) {
-      setStatus("De valgte serier har ingen målinger i perioden, så der er ingen Excel-fil.");
+      setStatus("De valgte serier har ingen værdier i perioden, så der er ingen Excel-fil.");
       return;
     }
 
@@ -4004,19 +4005,19 @@
       ? list.map((s) => (s.kind === KIND_MODEL ? `Open-Meteo ved ${place.name}` : `${neighbourOf(s) ? neighbourOf(s).place.name : ""} ${seriesName(s)}`.trim()))
       : null;
     const cols = headerCols(list, view.harbour ? `Prognose ${place.name} cm (middelvandstand)` : null, names);
-    const chartInfo = { place: place.name, units: list.map(unitShort) };
-    const parts = csvParts(csvBlocks(sets, forecast, QC_NAMES), CSV_MAX_ROWS);
+    const chartInfo = { place: place.name, units: list.map(unitShort), computed: list.map((s) => !isMeasured(s)) };
+    const parts = csvParts(csvBlocks(sets, forecast), CSV_MAX_ROWS);
     const total = parts.reduce((sum, p) => sum + p.rows, 0);
     const count = list.length + (view.harbour && forecast.length ? 1 : 0);
     const what = view.harbour
       ? `prognose${list.length ? " og " + overlayText(view) : ""}`
-      : `${list.length} ${list.length === 1 ? "serie" : "serier"}, ${raw ? "rå målinger" : "15 minutter"}`;
+      : `${list.length} ${list.length === 1 ? "serie" : "serier"}, rå værdier`;
     const extra =
       (view.forecastState !== "off" && view.forecastState !== "ok" ? " Prognosen er ikke med, fordi den ikke kunne hentes." : "") +
       (missing.length ? ` Kilden svarede ikke for ${missing.join("; ")}. Det mangler i filen.` : "");
 
     if (parts.length === 1) {
-      const name = excelFileName(place, period.fra, period.til, count, raw, 1, 1);
+      const name = excelFileName(place, period.fra, period.til, count, 1, 1);
       const blob = await xlsxBlob(cols, parts[0], chartInfo);
       if (state.view !== view) return;
       saveFile(blob, name);
@@ -4037,7 +4038,7 @@
     );
     const ul = el("ul");
     parts.forEach((part, index) => {
-      const name = excelFileName(place, period.fra, period.til, count, raw, index + 1, parts.length);
+      const name = excelFileName(place, period.fra, period.til, count, index + 1, parts.length);
       const url = URL.createObjectURL(blobs[index]);
       state.blobUrls.push(url);
       const firstYear = part.blocks[0].year;
