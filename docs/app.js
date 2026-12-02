@@ -1,4 +1,4 @@
-/* DMI Vandstand v3.1. Ingen byggeværktøjer og ingen frameworks. */
+/* DMI Vandstand v3.2. Ingen byggeværktøjer og ingen frameworks. */
 (function (root) {
   "use strict";
 
@@ -1791,7 +1791,7 @@
   // ====================================================================
   // Excel-fil (.xlsx). En CSV kan ikke bære kolonnebredder, så Excel viste tiderne som ########.
   // Her er tiderne rigtige dato-celler i brede kolonner, og overskriften er låst fast.
-  // Rækkerne kommer fra csvBlocks, så indholdet er det samme som før.
+  // Rækkerne kommer fra csvBlocks, så indholdet er det samme som før. Øverst på arket står en graf over tallene.
   // ====================================================================
 
   const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -1843,24 +1843,29 @@
     return cols.map((name, c) => (c < 2 ? XLSX_TIME_WIDTH : Math.max(10, Math.min(45, Math.ceil(name.length / 2) + 3))));
   }
 
-  function xlsxSheetHead(cols, letters, strings) {
+  // top: 1, når grafen står i en høj række over overskriften, ellers 0. Alt til og med overskriften er låst fast.
+  function xlsxSheetHead(cols, letters, strings, top) {
     const widths = xlsxWidths(cols);
+    const head = top + 1;
     return (
       XML_HEAD +
-      `<worksheet xmlns="${NS_MAIN}">` +
-      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
-      '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>' +
+      `<worksheet xmlns="${NS_MAIN}" xmlns:r="${NS_REL}">` +
+      `<sheetViews><sheetView workbookViewId="0"><pane ySplit="${head}" topLeftCell="A${head + 1}" activePane="bottomLeft" state="frozen"/>` +
+      `<selection pane="bottomLeft" activeCell="A${head + 1}" sqref="A${head + 1}"/></sheetView></sheetViews>` +
       '<sheetFormatPr defaultRowHeight="15"/>' +
       "<cols>" + widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join("") + "</cols>" +
-      '<sheetData><row r="1" ht="45" customHeight="1">' +
-      cols.map((name, c) => `<c r="${letters[c]}1" t="s" s="${XLSX_STYLE_HEAD}"><v>${stringId(strings, name)}</v></c>`).join("") +
+      "<sheetData>" +
+      (top ? `<row r="1" ht="${CHART_ROW_PT}" customHeight="1"/>` : "") +
+      `<row r="${head}" ht="45" customHeight="1">` +
+      cols.map((name, c) => `<c r="${letters[c]}${head}" t="s" s="${XLSX_STYLE_HEAD}"><v>${stringId(strings, name)}</v></c>`).join("") +
       "</row>"
     );
   }
 
   // Én bloks rækker (teksten fra csvBlocks) som regneark-XML, i stykker på XLSX_CHUNK_ROWS rækker.
   // De to første felter er tider, tal bliver tal, og resten er tekst fra den fælles tekstliste.
-  function* xlsxRows(text, firstRow, letters, strings) {
+  // meta husker til grafen: første række med dansk tid som rigtig dato, og sidste række med tal i hver kolonne.
+  function* xlsxRows(text, firstRow, letters, strings, meta) {
     let xml = "";
     let inChunk = 0;
     let r = firstRow;
@@ -1879,11 +1884,13 @@
         const ref = letters[c] + r;
         if (c < 2) {
           const serial = stampSerial(v);
+          if (c === 1 && serial !== null && !meta.firstDate) meta.firstDate = r;
           xml += serial === null
             ? `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`
             : `<c r="${ref}" s="${XLSX_STYLE_TIME}"><v>${serial}</v></c>`;
         } else if (NUM_CELL.test(v)) {
           xml += `<c r="${ref}"><v>${v.replace(",", ".")}</v></c>`;
+          meta.last[c] = r;
         } else {
           xml += `<c r="${ref}" t="s"><v>${stringId(strings, v)}</v></c>`;
         }
@@ -1921,7 +1928,8 @@
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
     "</styleSheet>";
 
-  const XLSX_CONTENT_TYPES =
+  // drawing: om arket har et tegnelag. charts: grafernes XML, én del pr. graf.
+  const xlsxContentTypes = (drawing, charts) =>
     XML_HEAD +
     `<Types xmlns="${NS_PKG}/content-types">` +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
@@ -1930,6 +1938,8 @@
     '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
     '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
     '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+    (drawing ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : "") +
+    charts.map((_, i) => `<Override PartName="/xl/charts/chart${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join("") +
     "</Types>";
 
   const XLSX_RELS =
@@ -2054,23 +2064,235 @@
     return new Blob([...files, ...central, end.buffer], { type });
   }
 
+  // ---------- graf i Excel-filen ----------
+  // Grafen er en rigtig Excel-graf, der peger på cellerne i arket, så den kan rettes og zoomes i Excel.
+  // Den står i en høj række øverst på arket og er låst fast sammen med overskriften.
+
+  const NS_CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+  const NS_DRAW = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const NS_SHEET_DRAW = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+  const EMU_PT = 12700; // Excels tegneenhed pr. punkt
+  const CHART_PAD_PT = 5;
+  const CHART_H_PT = 210;
+  const CHART_W_PT = 750;
+  const CHART_GAP_PT = 18; // luft mellem to grafer
+  const CHART_ROW_PT = CHART_H_PT + 2 * CHART_PAD_PT;
+  const CHART_MAX_ROWS = 100000; // flere punkter gør Excel tung, så grafen viser højst de nyeste 100.000 rækker
+  const CHART_MAX_TICKS = 12;
+  // Fast farverække pr. serie, afprøvet for farveblindhed og kontrast mod hvid. Den første er sidens blå.
+  const CHART_COLORS = ["0B6FA4", "D2601A", "009E86", "B07C00", "6A4CE2", "008A17"];
+  // Efter seks serier begynder farverne forfra med en anden streg.
+  const CHART_DASHES = ["solid", "sysDash", "sysDot", "dashDot"];
+  const CHART_FORECAST = "B5306F"; // prognosen: sidens prognosefarve, stiplet
+  const CHART_INK = "0F2D40";
+  const CHART_MUTED = "55687A";
+  const CHART_GRID = "DCE3E8";
+  const CHART_EDGE = "C9D4DB";
+  const CHART_HOURS = [1, 2, 3, 6, 12]; // timer mellem mærkerne på tidsaksen
+  const CHART_DAYS = [1, 2, 3, 5, 7, 14, 30, 60, 90, 180, 365, 730, 1825, 3650, 7300, 18250]; // eller døgn
+
+  // Linje nummer n (fra 0) i en del, som den står i teksten fra csvBlocks
+  function partLine(part, n) {
+    let left = n;
+    for (const block of part.blocks) {
+      if (left < block.rows) {
+        let pos = 0;
+        for (let i = 0; i < left; i++) pos = block.text.indexOf(CRLF, pos) + CRLF.length;
+        const end = block.text.indexOf(CRLF, pos);
+        return block.text.slice(pos, end < 0 ? block.text.length : end);
+      }
+      left -= block.rows;
+    }
+    return "";
+  }
+
+  // Tidsaksen fra første til sidste tid (Excel-datoer): start, slut, afstand mellem mærkerne og datoformat.
+  // Korte perioder får hele timer, længere hele døgn. Højst CHART_MAX_TICKS mærker.
+  // Tallene skrives med fuld præcision. Afrundes de, viser aksen 01:59 i stedet for 02:00.
+  function chartTimeAxis(first, last) {
+    const span = Math.max(last - first, 1 / 24);
+    const hours = CHART_HOURS.find((h) => (span * 24) / h <= CHART_MAX_TICKS);
+    if (hours && span <= 2) {
+      const min = (Math.floor((first * 24) / hours + 1e-6) * hours) / 24;
+      const max = (Math.ceil((last * 24) / hours - 1e-6) * hours) / 24;
+      return { min, max: Math.max(max, min + hours / 24), unit: hours / 24, format: "dd\\-mm\\ hh:mm" };
+    }
+    const days = CHART_DAYS.find((d) => span / d <= CHART_MAX_TICKS) || CHART_DAYS[CHART_DAYS.length - 1];
+    const min = Math.floor(first + 1e-6);
+    return { min, max: Math.max(Math.ceil(last - 1e-6), min + 1), unit: days, format: "dd\\-mm\\-yyyy" };
+  }
+
+  function chartFont(size, color, bold) {
+    return `sz="${size}" b="${bold ? 1 : 0}"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/>`;
+  }
+
+  // Skrift for akser og forklaring
+  function chartTxPr(size, color) {
+    return `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr ${chartFont(size, color)}</a:defRPr></a:pPr><a:endParaRPr lang="da-DK"/></a:p></c:txPr>`;
+  }
+
+  // Titel på graf eller akse. turned: teksten står lodret langs y-aksen.
+  function chartTitle(text, size, color, bold, turned) {
+    return (
+      `<c:title><c:tx><c:rich><a:bodyPr${turned ? ' rot="-5400000" vert="horz"' : ""}/><a:lstStyle/>` +
+      `<a:p><a:pPr><a:defRPr ${chartFont(size, color, bold)}</a:defRPr></a:pPr>` +
+      `<a:r><a:rPr lang="da-DK" ${chartFont(size, color, bold)}</a:rPr><a:t>${xmlEsc(text)}</a:t></a:r></a:p>` +
+      '</c:rich></c:tx><c:overlay val="0"/></c:title>'
+    );
+  }
+
+  function chartLine(color, widthPt, dash) {
+    return (
+      `<a:ln w="${Math.round(widthPt * EMU_PT)}" cap="rnd"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill>` +
+      (dash && dash !== "solid" ? `<a:prstDash val="${dash}"/>` : "") +
+      "<a:round/></a:ln>"
+    );
+  }
+
+  // Én kurve: dansk tid i kolonne B som x og seriens kolonne som y. Navnet er overskriftens celle.
+  function chartSeries(index, s, headRow, firstRow, lastRow) {
+    const range = (letter) => `Vandstand!$${letter}$${firstRow}:$${letter}$${lastRow}`;
+    return (
+      `<c:ser><c:idx val="${index}"/><c:order val="${index}"/>` +
+      `<c:tx><c:strRef><c:f>Vandstand!$${s.letter}$${headRow}</c:f>` +
+      `<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${xmlEsc(s.name)}</c:v></c:pt></c:strCache></c:strRef></c:tx>` +
+      `<c:spPr>${chartLine(s.color, 1.5, s.dash)}</c:spPr><c:marker><c:symbol val="none"/></c:marker>` +
+      `<c:xVal><c:numRef><c:f>${range("B")}</c:f></c:numRef></c:xVal>` +
+      `<c:yVal><c:numRef><c:f>${range(s.letter)}</c:f></c:numRef></c:yVal>` +
+      '<c:smooth val="0"/></c:ser>'
+    );
+  }
+
+  // Én graf. series: [{ letter, name, color, dash }], unit: y-aksens enhed, axis: fra chartTimeAxis.
+  // Tomme celler springes over, så prognosen (kun hele timer) og serier med forskellige tider bliver hele linjer.
+  function chartXml(title, unit, series, headRow, firstRow, lastRow, axis) {
+    const grid = `<c:majorGridlines><c:spPr>${chartLine(CHART_GRID, 0.75)}</c:spPr></c:majorGridlines>`;
+    const marks = '<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="low"/>';
+    return (
+      XML_HEAD +
+      `<c:chartSpace xmlns:c="${NS_CHART}" xmlns:a="${NS_DRAW}" xmlns:r="${NS_REL}">` +
+      '<c:roundedCorners val="0"/><c:chart>' +
+      chartTitle(title, 1200, CHART_INK, true) +
+      '<c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>' +
+      '<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>' +
+      series.map((s, i) => chartSeries(i, s, headRow, firstRow, lastRow)).join("") +
+      '<c:axId val="1"/><c:axId val="2"/></c:scatterChart>' +
+      // Tidsaksen. Dens linje ligger på nul, og tiderne står nederst.
+      `<c:valAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/><c:max val="${axis.max}"/><c:min val="${axis.min}"/></c:scaling>` +
+      '<c:delete val="0"/><c:axPos val="b"/>' + grid +
+      `<c:numFmt formatCode="${axis.format}" sourceLinked="0"/>` + marks +
+      `<c:spPr>${chartLine(CHART_INK, 0.75)}</c:spPr>` + chartTxPr(1000, CHART_MUTED) +
+      `<c:crossAx val="2"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/><c:majorUnit val="${axis.unit}"/></c:valAx>` +
+      // Værdiaksen
+      '<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling>' +
+      '<c:delete val="0"/><c:axPos val="l"/>' + grid + chartTitle(unit, 1000, CHART_MUTED, false, true) +
+      '<c:numFmt formatCode="General" sourceLinked="0"/>' + marks +
+      "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>" + chartTxPr(1000, CHART_MUTED) +
+      '<c:crossAx val="1"/><c:crosses val="min"/><c:crossBetween val="midCat"/></c:valAx>' +
+      "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>" +
+      (series.length > 1 ? `<c:legend><c:legendPos val="b"/><c:overlay val="0"/>${chartTxPr(1000, CHART_INK)}</c:legend>` : "") +
+      '<c:plotVisOnly val="1"/><c:dispBlanksAs val="span"/></c:chart>' +
+      `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>${chartLine(CHART_EDGE, 0.75)}</c:spPr>` +
+      "</c:chartSpace>"
+    );
+  }
+
+  // Graferne til én fil: vandstand i cm og, hvis der er temperaturserier med, vandtemperatur i °C ved siden af.
+  // Hver enhed får sin egen graf, så der aldrig er to forskellige y-akser i samme graf.
+  // info: { place, units } med stedets navn og enheden pr. serie. Prognosen er altid i cm.
+  function xlsxCharts(cols, letters, part, info, meta, firstRow) {
+    const lastRow = firstRow + part.rows - 1;
+    // Tider før 01.03.1900 står som tekst og kan ikke tegnes.
+    let from = Math.max(firstRow, meta.firstDate);
+    const capped = lastRow - from + 1 > CHART_MAX_ROWS;
+    if (capped) from = lastRow - CHART_MAX_ROWS + 1;
+    const serial = (row) => stampSerial(partLine(part, row - firstRow).split(";")[1]);
+    const axis = chartTimeAxis(serial(from), serial(lastRow));
+
+    const units = info.units || [];
+    const byUnit = new Map();
+    const add = (c, unit, color, dash, forecast) => {
+      if (!(meta.last[c] >= from)) return; // ingen tal i de viste rækker
+      if (!byUnit.has(unit)) byUnit.set(unit, []);
+      byUnit.get(unit).push({ letter: letters[c], name: cols[c], color, dash, forecast });
+    };
+    const count = (cols.length - 3) / 3;
+    for (let k = 0; k < count; k++) {
+      const dash = CHART_DASHES[Math.floor(k / CHART_COLORS.length) % CHART_DASHES.length];
+      add(2 + 3 * k, units[k] || "cm", CHART_COLORS[k % CHART_COLORS.length], dash);
+    }
+    add(cols.length - 1, "cm", CHART_FORECAST, "dash", true);
+
+    const where = info.place ? ` ved ${info.place}` : "";
+    const note = capped ? `, de nyeste ${fmtCount(CHART_MAX_ROWS)} rækker` : "";
+    const order = [...byUnit.keys()].sort((a, b) => (a === "cm" ? 0 : 1) - (b === "cm" ? 0 : 1));
+    return order.map((unit) => {
+      const series = byUnit.get(unit);
+      const only = series.length === 1 ? series[0] : null;
+      // Med én kurve er der ingen forklaring, så titlen siger, hvilken serie det er.
+      const title =
+        (only && only.forecast
+          ? `Prognose${where} (afvigelse fra middelvandstand)`
+          : (unit === "°C" ? "Vandtemperatur" : "Vandstand") + where + (only ? `, ${only.name}` : "")) + note;
+      return chartXml(title, unit, series, firstRow - 1, from, lastRow, axis);
+    });
+  }
+
+  // Kolonnen og afstanden ind i den for et sted x punkter fra arkets venstre kant
+  function chartAnchor(widths, xPt) {
+    let left = 0;
+    for (let c = 0; ; c++) {
+      const w = Math.round((c < widths.length ? widths[c] : 8.43) * 7 + 5) * 0.75;
+      if (xPt < left + w) return { col: c, off: Math.round((xPt - left) * EMU_PT) };
+      left += w;
+    }
+  }
+
+  // Tegnelaget: graferne ved siden af hinanden i række 1
+  function drawingXml(charts, widths) {
+    let xml = XML_HEAD + `<xdr:wsDr xmlns:xdr="${NS_SHEET_DRAW}" xmlns:a="${NS_DRAW}">`;
+    charts.forEach((_, i) => {
+      const at = chartAnchor(widths, CHART_PAD_PT + i * (CHART_W_PT + CHART_GAP_PT));
+      xml +=
+        `<xdr:oneCellAnchor><xdr:from><xdr:col>${at.col}</xdr:col><xdr:colOff>${at.off}</xdr:colOff>` +
+        `<xdr:row>0</xdr:row><xdr:rowOff>${CHART_PAD_PT * EMU_PT}</xdr:rowOff></xdr:from>` +
+        `<xdr:ext cx="${CHART_W_PT * EMU_PT}" cy="${CHART_H_PT * EMU_PT}"/>` +
+        `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Graf ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>` +
+        '<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>' +
+        `<a:graphic><a:graphicData uri="${NS_CHART}"><c:chart xmlns:c="${NS_CHART}" xmlns:r="${NS_REL}" r:id="rId${i + 1}"/></a:graphicData></a:graphic>` +
+        "</xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>";
+    });
+    return xml + "</xdr:wsDr>";
+  }
+
+  const relsXml = (items) =>
+    XML_HEAD +
+    `<Relationships xmlns="${NS_PKG}/relationships">` +
+    items.map((r, i) => `<Relationship Id="rId${i + 1}" Type="${NS_REL}/${r.type}" Target="${r.target}"/>`).join("") +
+    "</Relationships>";
+
   // Én Excel-fil for én del (se csvParts). cols er overskrifterne fra headerCols.
-  async function xlsxBlob(cols, part) {
+  // info: { place, units } til grafen (se xlsxCharts). En fil, der slutter før 01.03.1900, får ingen graf.
+  async function xlsxBlob(cols, part, info) {
     const strings = new Map();
     const letters = cols.map((_, c) => colLetters(c));
+    const top = part.rows && stampSerial(partLine(part, part.rows - 1).split(";")[1] || "") !== null ? 1 : 0;
+    const firstRow = top + 2;
+    const meta = { firstDate: 0, last: [] };
     function* sheet() {
-      yield xlsxSheetHead(cols, letters, strings);
-      let row = 2;
+      yield xlsxSheetHead(cols, letters, strings, top);
+      let row = firstRow;
       for (const block of part.blocks) {
-        yield* xlsxRows(block.text, row, letters, strings);
+        yield* xlsxRows(block.text, row, letters, strings, meta);
         row += block.rows;
       }
-      yield "</sheetData></worksheet>";
+      yield "</sheetData>" + (top ? '<drawing r:id="rId1"/>' : "") + "</worksheet>";
     }
-    // Arket pakkes først, fordi tekstlisten først er færdig, når alle rækker er skrevet.
+    // Arket pakkes først, fordi tekstlisten og grafens rækker først er kendt, når alle rækker er skrevet.
     const sheetEntry = await zipEntry("xl/worksheets/sheet1.xml", sheet());
+    const charts = top ? xlsxCharts(cols, letters, part, info || {}, meta, firstRow) : [];
     const entries = [
-      await zipEntry("[Content_Types].xml", [XLSX_CONTENT_TYPES]),
+      await zipEntry("[Content_Types].xml", [xlsxContentTypes(top, charts)]),
       await zipEntry("_rels/.rels", [XLSX_RELS]),
       await zipEntry("xl/workbook.xml", [XLSX_WORKBOOK]),
       await zipEntry("xl/_rels/workbook.xml.rels", [XLSX_WORKBOOK_RELS]),
@@ -2078,6 +2300,12 @@
       await zipEntry("xl/sharedStrings.xml", [xlsxStrings(strings)]),
       sheetEntry,
     ];
+    if (top) {
+      entries.push(await zipEntry("xl/worksheets/_rels/sheet1.xml.rels", [relsXml([{ type: "drawing", target: "../drawings/drawing1.xml" }])]));
+      entries.push(await zipEntry("xl/drawings/drawing1.xml", [drawingXml(charts, xlsxWidths(cols))]));
+      entries.push(await zipEntry("xl/drawings/_rels/drawing1.xml.rels", [relsXml(charts.map((_, i) => ({ type: "chart", target: `../charts/chart${i + 1}.xml` })))]));
+      for (let i = 0; i < charts.length; i++) entries.push(await zipEntry(`xl/charts/chart${i + 1}.xml`, [charts[i]]));
+    }
     return zipBlob(entries, XLSX_TYPE);
   }
 
@@ -2111,6 +2339,7 @@
     excelFileName,
     colLetters,
     stampSerial,
+    chartTimeAxis,
     xlsxBlob,
     offsetMin,
     dkToUtc,
@@ -3775,6 +4004,7 @@
       ? list.map((s) => (s.kind === KIND_MODEL ? `Open-Meteo ved ${place.name}` : `${neighbourOf(s) ? neighbourOf(s).place.name : ""} ${seriesName(s)}`.trim()))
       : null;
     const cols = headerCols(list, view.harbour ? `Prognose ${place.name} cm (middelvandstand)` : null, names);
+    const chartInfo = { place: place.name, units: list.map(unitShort) };
     const parts = csvParts(csvBlocks(sets, forecast, QC_NAMES), CSV_MAX_ROWS);
     const total = parts.reduce((sum, p) => sum + p.rows, 0);
     const count = list.length + (view.harbour && forecast.length ? 1 : 0);
@@ -3787,7 +4017,7 @@
 
     if (parts.length === 1) {
       const name = excelFileName(place, period.fra, period.til, count, raw, 1, 1);
-      const blob = await xlsxBlob(cols, parts[0]);
+      const blob = await xlsxBlob(cols, parts[0], chartInfo);
       if (state.view !== view) return;
       saveFile(blob, name);
       setStatus(`Excel-filen er hentet: ${name} med ${fmtCount(total)} rækker (${what}).` + extra);
@@ -3798,7 +4028,7 @@
     const blobs = [];
     for (let index = 0; index < parts.length; index++) {
       setStatus(`Laver Excel-fil ${index + 1} af ${parts.length} …`);
-      blobs.push(await xlsxBlob(cols, parts[index]));
+      blobs.push(await xlsxBlob(cols, parts[index], chartInfo));
       if (state.view !== view) return;
     }
     setStatus(
