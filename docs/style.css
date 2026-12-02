@@ -539,10 +539,6 @@ input[type="text"]::placeholder {
   width: 176px;
 }
 
-.controls .field-res {
-  width: 176px;
-}
-
 .shortcuts {
   display: flex;
   flex-wrap: wrap;
@@ -856,10 +852,6 @@ footer p + p {
 
   .controls .field,
   .controls .field-limit {
-    width: auto;
-  }
-
-  .controls .field-res {
     width: auto;
   }
 

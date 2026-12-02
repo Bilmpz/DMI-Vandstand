@@ -1,8 +1,8 @@
 # DMI Vandstand
 
-Version 3.2 · [bilmpz.github.io/DMI-Vandstand](https://bilmpz.github.io/DMI-Vandstand/)
+Version 3.3 · [bilmpz.github.io/DMI-Vandstand](https://bilmpz.github.io/DMI-Vandstand/)
 
-Skriv et postnummer, og se vandstanden ved de fem nærmeste målesteder og havne. Siden viser seneste måling, historik og DMI's prognose for de næste fem døgn, og alt kan hentes som en Excel-fil med tallene og en graf på samme ark.
+Skriv et postnummer, og se vandstanden ved de fem nærmeste målesteder og havne. Siden viser seneste måling, historik og DMI's prognose for de næste fem døgn, og alt kan hentes som en Excel-fil med tiderne, de rå værdier og en graf på samme ark.
 
 ## Kilder
 
@@ -42,7 +42,7 @@ Programmet skriver `docs/data/stations.json` og Kystatlas-filerne. Nye prognosep
 ## Licenser
 
 - Kilde: DMI. DMI's Frie Data, CC BY 4.0.
-- SMHI er kilden til de svenske målinger, CC BY 4.0. Værdierne er bearbejdet til 15 minutter.
+- SMHI er kilden til de svenske målinger, CC BY 4.0. På siden er værdierne bearbejdet til 15 minutter.
 - WSV, PEGELONLINE, Datenlizenz Deutschland Zero 2.0.
 - Kystdirektoratet, Kystatlas, CC BY 4.0.
 - Open-Meteo.com, CC BY 4.0, baseret på E.U. Copernicus Marine Service Information.

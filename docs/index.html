@@ -133,13 +133,6 @@
             <label for="graense">Grænseværdi (valgfri)</label>
             <input id="graense" name="graense" type="text" inputmode="text" autocomplete="off" maxlength="7">
           </div>
-          <div class="field field-res" id="resField">
-            <label for="oplosning">Opløsning i Excel</label>
-            <select id="oplosning" name="oplosning">
-              <option value="15">15 minutter</option>
-              <option value="raa">Rå målinger</option>
-            </select>
-          </div>
           <button class="btn btn-secondary" type="submit" id="showBtn">Vis</button>
           <button class="btn btn-primary" type="button" id="excelBtn">Hent Excel</button>
         </form>
@@ -184,7 +177,7 @@
 
         <div id="tableBlock" hidden>
           <h2>Seneste rækker</h2>
-          <p id="tableNote">Tabellen viser de 50 nyeste rækker. Hele perioden ligger i Excel-filen.</p>
+          <p id="tableNote">Tabellen viser de 50 nyeste rækker i trin på 15 minutter. Excel-filen har de rå værdier for hele perioden.</p>
           <div class="table-scroll" tabindex="0" role="region" aria-label="De 50 nyeste rækker">
             <table>
               <thead>
@@ -208,9 +201,9 @@
   <footer>
     <div class="wrap">
       <p>Kilde: DMI. Danske målinger kommer fra DMI, Kystdirektoratet og havne/kommuner via DMI's Frie Data under licensen <a href="https://creativecommons.org/licenses/by/4.0/legalcode.da" rel="noopener">CC BY 4.0</a>. Det gør også DMI's tidevand og prognosen fra stormflodsmodellen DKSS. Værdier mærket "beregnet" er baseret på data fra DMI og efterfølgende bearbejdet.</p>
-      <p>Svenske målinger: SMHI er kilden (<a href="https://www.smhi.se/data/om-smhis-data/villkor-for-anvandning" rel="noopener">CC BY 4.0</a>). Værdierne er bearbejdet til 15 minutter. Tyske målinger: Wasserstraßen- und Schifffahrtsverwaltung des Bundes (WSV), PEGELONLINE (<a href="https://www.pegelonline.wsv.de/gast/nutzungsbedingungen" rel="noopener">DL-DE Zero 2.0</a>). Modeldata fra <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a> (CC BY 4.0), baseret på E.U. Copernicus Marine Service Information. Havnenes placering: © <a href="https://www.openstreetmap.org/copyright" rel="noopener">OpenStreetMap</a>-bidragydere (ODbL). Postnumre kommer fra <a href="https://www.geonames.org/" rel="noopener">GeoNames</a> (CC BY 4.0).</p>
+      <p>Svenske målinger: SMHI er kilden (<a href="https://www.smhi.se/data/om-smhis-data/villkor-for-anvandning" rel="noopener">CC BY 4.0</a>). På siden er værdierne bearbejdet til 15 minutter. Tyske målinger: Wasserstraßen- und Schifffahrtsverwaltung des Bundes (WSV), PEGELONLINE (<a href="https://www.pegelonline.wsv.de/gast/nutzungsbedingungen" rel="noopener">DL-DE Zero 2.0</a>). Modeldata fra <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a> (CC BY 4.0), baseret på E.U. Copernicus Marine Service Information. Havnenes placering: © <a href="https://www.openstreetmap.org/copyright" rel="noopener">OpenStreetMap</a>-bidragydere (ODbL). Postnumre kommer fra <a href="https://www.geonames.org/" rel="noopener">GeoNames</a> (CC BY 4.0).</p>
       <p id="fetchedLine"></p>
-      <p class="foot-row"><span>DMI Vandstand v3.2</span><span>Made by Oliver Lobel</span></p>
+      <p class="foot-row"><span>DMI Vandstand v3.3</span><span>Made by Oliver Lobel</span></p>
     </div>
   </footer>
 
