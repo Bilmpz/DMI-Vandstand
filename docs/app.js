@@ -1,4 +1,4 @@
-/* DMI Vandstand v3.0. Ingen byggeværktøjer og ingen frameworks. */
+/* DMI Vandstand v3.1. Ingen byggeværktøjer og ingen frameworks. */
 (function (root) {
   "use strict";
 
@@ -1642,19 +1642,22 @@
   }
 
   // ====================================================================
-  // Excel-fil: CSV med semikolon, decimalkomma, CRLF og UTF-8 med BOM
+  // Rækkerne til Excel-filen som CSV-tekst: semikolon, decimalkomma og CRLF (pakkes til .xlsx længere nede)
   // ====================================================================
 
   // Overskrift: Tid UTC; Tid dansk; for hver serie værdi, type og qcStatus; prognose
   // names: valgfrie navne pr. serie (fx stedets navn for en nabomåling). forecastTitle: prognosekolonnens navn.
-  function csvHeader(list, forecastTitle, names) {
+  function headerCols(list, forecastTitle, names) {
     const cols = ["Tid UTC", "Tid dansk"];
     (Array.isArray(list) ? list : [list]).forEach((s, k) => {
       const name = (names && names[k]) || seriesName(s);
       cols.push(`${name} (${s.datum})`, `${name} type`, `${name} qcStatus`);
     });
     cols.push(forecastTitle || "Prognose cm (middelvandstand)");
-    return cols.join(";");
+    return cols;
+  }
+  function csvHeader(list, forecastTitle, names) {
+    return headerCols(list, forecastTitle, names).join(";");
   }
   const CSV_MAX_ROWS = 1000000; // Excel kan højst vise 1.048.576 rækker
   const CRLF = "\r\n";
@@ -1776,10 +1779,306 @@
   }
 
   // vandstand_{sted}_{antal}-serier_{15min|raa}_{fra}_{til}.csv, med _del1, _del2 ... når filen er delt
-  function csvFileName(place, fra, til, count, raw, partNo, partCount) {
+  function csvFileName(place, fra, til, count, raw, partNo, partCount, ext) {
     const series = `${count}-${count === 1 ? "serie" : "serier"}`;
     const base = `vandstand_${slug(place.name)}_${series}_${raw ? "raa" : "15min"}_${isoDate(fra)}_${isoDate(til)}`;
-    return base + (partCount > 1 ? `_del${partNo}` : "") + ".csv";
+    return base + (partCount > 1 ? `_del${partNo}` : "") + "." + (ext || "csv");
+  }
+  function excelFileName(place, fra, til, count, raw, partNo, partCount) {
+    return csvFileName(place, fra, til, count, raw, partNo, partCount, "xlsx");
+  }
+
+  // ====================================================================
+  // Excel-fil (.xlsx). En CSV kan ikke bære kolonnebredder, så Excel viste tiderne som ########.
+  // Her er tiderne rigtige dato-celler i brede kolonner, og overskriften er låst fast.
+  // Rækkerne kommer fra csvBlocks, så indholdet er det samme som før.
+  // ====================================================================
+
+  const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const XLSX_EPOCH_DAYS = 25569; // dage fra Excels dag 0 (30.12.1899) til 01.01.1970
+  const XLSX_FIRST_DATE = Date.UTC(1900, 2, 1); // Excel kan ikke regne med datoer før 01.03.1900, så de skrives som tekst
+  const XLSX_CHUNK_ROWS = 20000; // rækker pr. stykke, så en million rækker ikke ligger i hukommelsen på én gang
+  const XLSX_TIME_WIDTH = 17; // plads til 25-11-2026 01:15
+  const XLSX_STYLE_TIME = 1;
+  const XLSX_STYLE_HEAD = 2;
+  const NUM_CELL = /^-?\d+(,\d+)?$/;
+  const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const NS_PKG = "http://schemas.openxmlformats.org/package/2006";
+
+  function xmlEsc(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // 0 → A, 25 → Z, 26 → AA
+  function colLetters(index) {
+    let n = index + 1;
+    let s = "";
+    while (n > 0) {
+      const r = (n - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      n = (n - 1 - r) / 26;
+    }
+    return s;
+  }
+
+  // "yyyy-MM-dd HH:mm" som Excel-dato. null før 01.03.1900.
+  function stampSerial(text) {
+    const ms = Date.UTC(+text.slice(0, 4), +text.slice(5, 7) - 1, +text.slice(8, 10), +text.slice(11, 13), +text.slice(14, 16));
+    return ms >= XLSX_FIRST_DATE ? ms / DAY + XLSX_EPOCH_DAYS : null;
+  }
+
+  function stringId(strings, text) {
+    let id = strings.get(text);
+    if (id === undefined) {
+      id = strings.size;
+      strings.set(text, id);
+    }
+    return id;
+  }
+
+  // Kolonnebredder: tiderne får fast bredde. De andre følger overskriften, som må ombrydes på to-tre linjer.
+  function xlsxWidths(cols) {
+    return cols.map((name, c) => (c < 2 ? XLSX_TIME_WIDTH : Math.max(10, Math.min(45, Math.ceil(name.length / 2) + 3))));
+  }
+
+  function xlsxSheetHead(cols, letters, strings) {
+    const widths = xlsxWidths(cols);
+    return (
+      XML_HEAD +
+      `<worksheet xmlns="${NS_MAIN}">` +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
+      '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>' +
+      '<sheetFormatPr defaultRowHeight="15"/>' +
+      "<cols>" + widths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join("") + "</cols>" +
+      '<sheetData><row r="1" ht="45" customHeight="1">' +
+      cols.map((name, c) => `<c r="${letters[c]}1" t="s" s="${XLSX_STYLE_HEAD}"><v>${stringId(strings, name)}</v></c>`).join("") +
+      "</row>"
+    );
+  }
+
+  // Én bloks rækker (teksten fra csvBlocks) som regneark-XML, i stykker på XLSX_CHUNK_ROWS rækker.
+  // De to første felter er tider, tal bliver tal, og resten er tekst fra den fælles tekstliste.
+  function* xlsxRows(text, firstRow, letters, strings) {
+    let xml = "";
+    let inChunk = 0;
+    let r = firstRow;
+    let pos = 0;
+    while (pos < text.length) {
+      let end = text.indexOf(CRLF, pos);
+      if (end < 0) end = text.length;
+      const fields = text.slice(pos, end).split(";");
+      pos = end + CRLF.length;
+      if (fields.length === 1 && fields[0] === "") continue;
+
+      xml += `<row r="${r}">`;
+      for (let c = 0; c < fields.length; c++) {
+        const v = fields[c];
+        if (v === "") continue;
+        const ref = letters[c] + r;
+        if (c < 2) {
+          const serial = stampSerial(v);
+          xml += serial === null
+            ? `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`
+            : `<c r="${ref}" s="${XLSX_STYLE_TIME}"><v>${serial}</v></c>`;
+        } else if (NUM_CELL.test(v)) {
+          xml += `<c r="${ref}"><v>${v.replace(",", ".")}</v></c>`;
+        } else {
+          xml += `<c r="${ref}" t="s"><v>${stringId(strings, v)}</v></c>`;
+        }
+      }
+      xml += "</row>";
+      r++;
+      if (++inChunk === XLSX_CHUNK_ROWS) {
+        yield xml;
+        xml = "";
+        inChunk = 0;
+      }
+    }
+    if (xml) yield xml;
+  }
+
+  function xlsxStrings(strings) {
+    let xml = XML_HEAD + `<sst xmlns="${NS_MAIN}" uniqueCount="${strings.size}">`;
+    for (const text of strings.keys()) xml += `<si><t xml:space="preserve">${xmlEsc(text)}</t></si>`;
+    return xml + "</sst>";
+  }
+
+  // Tre formater: almindelig, tid (dd-mm-yyyy hh:mm) og fed overskrift med ombrydning
+  const XLSX_STYLES =
+    XML_HEAD +
+    `<styleSheet xmlns="${NS_MAIN}">` +
+    '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd\\-mm\\-yyyy\\ hh:mm"/></numFmts>' +
+    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font>' +
+    '<font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>' +
+    '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+    "</styleSheet>";
+
+  const XLSX_CONTENT_TYPES =
+    XML_HEAD +
+    `<Types xmlns="${NS_PKG}/content-types">` +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+    "</Types>";
+
+  const XLSX_RELS =
+    XML_HEAD +
+    `<Relationships xmlns="${NS_PKG}/relationships">` +
+    `<Relationship Id="rId1" Type="${NS_REL}/officeDocument" Target="xl/workbook.xml"/>` +
+    "</Relationships>";
+
+  const XLSX_WORKBOOK =
+    XML_HEAD +
+    `<workbook xmlns="${NS_MAIN}" xmlns:r="${NS_REL}">` +
+    '<bookViews><workbookView/></bookViews>' +
+    '<sheets><sheet name="Vandstand" sheetId="1" r:id="rId1"/></sheets>' +
+    "</workbook>";
+
+  const XLSX_WORKBOOK_RELS =
+    XML_HEAD +
+    `<Relationships xmlns="${NS_PKG}/relationships">` +
+    `<Relationship Id="rId1" Type="${NS_REL}/worksheet" Target="worksheets/sheet1.xml"/>` +
+    `<Relationship Id="rId2" Type="${NS_REL}/styles" Target="styles.xml"/>` +
+    `<Relationship Id="rId3" Type="${NS_REL}/sharedStrings" Target="sharedStrings.xml"/>` +
+    "</Relationships>";
+
+  // ---------- zip ----------
+
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+
+  function crc32(bytes, crc) {
+    let c = (crc ^ 0xffffffff) >>> 0;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // Browserens egen komprimering. Findes den ikke, lægges filen ukomprimeret i arkivet.
+  function deflater() {
+    try {
+      if (typeof CompressionStream !== "function" || typeof Response !== "function") return null;
+      const stream = new CompressionStream("deflate-raw");
+      return { writer: stream.writable.getWriter(), result: new Response(stream.readable).arrayBuffer() };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // Pakker én fil til arkivet. pieces er tekststykker og må gerne være en generator.
+  async function zipEntry(name, pieces) {
+    const encoder = new TextEncoder();
+    const packer = deflater();
+    const stored = [];
+    let crc = 0;
+    let size = 0;
+    for (const piece of pieces) {
+      const bytes = encoder.encode(piece);
+      crc = crc32(bytes, crc);
+      size += bytes.length;
+      if (packer) await packer.writer.write(bytes);
+      else stored.push(bytes);
+    }
+    let data = stored;
+    if (packer) {
+      await packer.writer.close();
+      data = [new Uint8Array(await packer.result)];
+    }
+    const packed = data.reduce((sum, b) => sum + b.length, 0);
+    return { name, crc, size, packed, method: packer ? 8 : 0, data };
+  }
+
+  function zipBlob(entries, type) {
+    const encoder = new TextEncoder();
+    const now = new Date();
+    const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const files = [];
+    const central = [];
+    let offset = 0;
+    let centralSize = 0;
+    for (const e of entries) {
+      const name = encoder.encode(e.name);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(8, e.method, true);
+      local.setUint16(10, time, true);
+      local.setUint16(12, date, true);
+      local.setUint32(14, e.crc, true);
+      local.setUint32(18, e.packed, true);
+      local.setUint32(22, e.size, true);
+      local.setUint16(26, name.length, true);
+      files.push(local.buffer, name, ...e.data);
+
+      const dir = new DataView(new ArrayBuffer(46));
+      dir.setUint32(0, 0x02014b50, true);
+      dir.setUint16(4, 20, true);
+      dir.setUint16(6, 20, true);
+      dir.setUint16(10, e.method, true);
+      dir.setUint16(12, time, true);
+      dir.setUint16(14, date, true);
+      dir.setUint32(16, e.crc, true);
+      dir.setUint32(20, e.packed, true);
+      dir.setUint32(24, e.size, true);
+      dir.setUint16(28, name.length, true);
+      dir.setUint32(42, offset, true);
+      central.push(dir.buffer, name);
+
+      offset += 30 + name.length + e.packed;
+      centralSize += 46 + name.length;
+    }
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entries.length, true);
+    end.setUint16(10, entries.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...files, ...central, end.buffer], { type });
+  }
+
+  // Én Excel-fil for én del (se csvParts). cols er overskrifterne fra headerCols.
+  async function xlsxBlob(cols, part) {
+    const strings = new Map();
+    const letters = cols.map((_, c) => colLetters(c));
+    function* sheet() {
+      yield xlsxSheetHead(cols, letters, strings);
+      let row = 2;
+      for (const block of part.blocks) {
+        yield* xlsxRows(block.text, row, letters, strings);
+        row += block.rows;
+      }
+      yield "</sheetData></worksheet>";
+    }
+    // Arket pakkes først, fordi tekstlisten først er færdig, når alle rækker er skrevet.
+    const sheetEntry = await zipEntry("xl/worksheets/sheet1.xml", sheet());
+    const entries = [
+      await zipEntry("[Content_Types].xml", [XLSX_CONTENT_TYPES]),
+      await zipEntry("_rels/.rels", [XLSX_RELS]),
+      await zipEntry("xl/workbook.xml", [XLSX_WORKBOOK]),
+      await zipEntry("xl/_rels/workbook.xml.rels", [XLSX_WORKBOOK_RELS]),
+      await zipEntry("xl/styles.xml", [XLSX_STYLES]),
+      await zipEntry("xl/sharedStrings.xml", [xlsxStrings(strings)]),
+      sheetEntry,
+    ];
+    return zipBlob(entries, XLSX_TYPE);
   }
 
   // ====================================================================
@@ -1808,6 +2107,11 @@
     csvParts,
     csvPieces,
     csvFileName,
+    headerCols,
+    excelFileName,
+    colLetters,
+    stampSerial,
+    xlsxBlob,
     offsetMin,
     dkToUtc,
     dkParts,
@@ -3470,10 +3774,10 @@
     const names = view.harbour
       ? list.map((s) => (s.kind === KIND_MODEL ? `Open-Meteo ved ${place.name}` : `${neighbourOf(s) ? neighbourOf(s).place.name : ""} ${seriesName(s)}`.trim()))
       : null;
-    const header = csvHeader(list, view.harbour ? `Prognose ${place.name} cm (middelvandstand)` : null, names);
+    const cols = headerCols(list, view.harbour ? `Prognose ${place.name} cm (middelvandstand)` : null, names);
     const parts = csvParts(csvBlocks(sets, forecast, QC_NAMES), CSV_MAX_ROWS);
     const total = parts.reduce((sum, p) => sum + p.rows, 0);
-    const type = "text/csv;charset=utf-8";
+    const count = list.length + (view.harbour && forecast.length ? 1 : 0);
     const what = view.harbour
       ? `prognose${list.length ? " og " + overlayText(view) : ""}`
       : `${list.length} ${list.length === 1 ? "serie" : "serier"}, ${raw ? "rå målinger" : "15 minutter"}`;
@@ -3482,21 +3786,29 @@
       (missing.length ? ` Kilden svarede ikke for ${missing.join("; ")}. Det mangler i filen.` : "");
 
     if (parts.length === 1) {
-      const name = csvFileName(place, period.fra, period.til, list.length + (view.harbour && forecast.length ? 1 : 0), raw, 1, 1);
-      saveFile(new Blob(csvPieces(parts[0], header), { type }), name);
+      const name = excelFileName(place, period.fra, period.til, count, raw, 1, 1);
+      const blob = await xlsxBlob(cols, parts[0]);
+      if (state.view !== view) return;
+      saveFile(blob, name);
       setStatus(`Excel-filen er hentet: ${name} med ${fmtCount(total)} rækker (${what}).` + extra);
       return;
     }
 
-    // Over 1.000.000 rækker: sig det først, og lad brugeren hente filerne én ad gangen.
+    // Over 1.000.000 rækker: filen deles i flere på hele år, som brugeren henter én ad gangen.
+    const blobs = [];
+    for (let index = 0; index < parts.length; index++) {
+      setStatus(`Laver Excel-fil ${index + 1} af ${parts.length} …`);
+      blobs.push(await xlsxBlob(cols, parts[index]));
+      if (state.view !== view) return;
+    }
     setStatus(
       `Perioden har ${fmtCount(total)} rækker (${what}). Excel kan højst vise 1.048.576 rækker, ` +
         `så filen er delt i ${parts.length} filer på hele år. Hent dem her:` + extra
     );
     const ul = el("ul");
     parts.forEach((part, index) => {
-      const name = csvFileName(place, period.fra, period.til, list.length + (view.harbour && forecast.length ? 1 : 0), raw, index + 1, parts.length);
-      const url = URL.createObjectURL(new Blob(csvPieces(part, header), { type }));
+      const name = excelFileName(place, period.fra, period.til, count, raw, index + 1, parts.length);
+      const url = URL.createObjectURL(blobs[index]);
       state.blobUrls.push(url);
       const firstYear = part.blocks[0].year;
       const lastYear = part.blocks[part.blocks.length - 1].year;
